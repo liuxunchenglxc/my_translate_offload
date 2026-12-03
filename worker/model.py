@@ -182,10 +182,16 @@ class LocalChatModel:
             "finnish": "芬兰语",
         }
         reverse_names = {value: key.title() for key, value in names.items()}
+        reverse_names.update({
+            "简体中文": "Simplified Chinese",
+            "繁体中文": "Traditional Chinese",
+            "中文": "Chinese",
+        })
         normalized = language.strip().casefold()
         if chinese_prompt:
             return names.get(normalized, language)
         return reverse_names.get(language.strip(), language)
+
     @staticmethod
     def _glossary_pairs(
         glossary_text: str,
