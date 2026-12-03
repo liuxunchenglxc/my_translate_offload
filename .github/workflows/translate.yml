@@ -63,7 +63,7 @@ jobs:
           if [ -z "$version" ]; then
             version="$(curl -fsSL https://api.github.com/repos/ggml-org/llama.cpp/releases | jq -r '.[0].tag_name' 2>/dev/null || true)"
           fi
-          version="${version:-b12503}"
+          version="${version:-b12937}"
           echo "LLAMA_VERSION=$version" >> "$GITHUB_ENV"
           echo "tag=$version" >> "$GITHUB_OUTPUT"
           echo "Using llama.cpp release: $version"
@@ -77,7 +77,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .cache/offload-translate/models
-          key: offload-model-${{ runner.os }}-${{ vars.MODEL_REPO || 'Edge-Quant/Hunyuan-7B-Instruct-Q4_K_M-GGUF' }}-${{ vars.MODEL_FILE || 'hunyuan-7b-instruct-q4_k_m.gguf' }}-${{ vars.MODEL_SHA256 || 'hy-mt3-7b-q4-k-m-v1' }}
+          key: offload-model-${{ runner.os }}-${{ vars.MODEL_REPO || 'tencent/Hy-MT3-7B-GGUF' }}-${{ vars.MODEL_FILE || 'Hy-MT3-7B-Q4_K_M.gguf' }}-${{ vars.MODEL_SHA256 || 'hy-mt3-7b-q4-k-m-v1' }}
 
       - name: Restore llama.cpp binary cache
         uses: actions/cache@v4
