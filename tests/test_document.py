@@ -1,3 +1,5 @@
+import io
+import json
 import unittest
 from unittest.mock import patch
 
@@ -41,15 +43,60 @@ class DocumentTests(unittest.TestCase):
         translated = model.translate("\n  source text  \n", "简体中文", "English", [])
         self.assertEqual(translated, "\n  translated text  \n")
 
-    def test_auto_source_language_is_described_to_the_model(self):
+    def test_translation_prompt_uses_hy_mt3_native_instruction_and_glossary_format(self):
         model = LocalChatModel()
         captured = {}
-        def fake_chat(system, user, **kwargs):
-            captured["system"] = system
-            return "translated text"
+        def fake_chat(prompt, **kwargs):
+            captured["prompt"] = prompt
+            return "译文"
         model.chat = fake_chat
-        model.translate("source text", "简体中文", "自动检测", [])
-        self.assertIn("automatically detected source language", captured["system"])
+        model.translate(
+            "A source sentence about sleep.",
+            "Simplified Chinese",
+            "English",
+            [{"source": "sleep", "target": "睡眠"}],
+        )
+        self.assertIn("参考下面的翻译：", captured["prompt"])
+        self.assertIn("sleep 翻译成 睡眠", captured["prompt"])
+        self.assertIn("原文语言：English。", captured["prompt"])
+        self.assertIn("将以下文本翻译为简体中文", captured["prompt"])
+        self.assertIn("只需要输出翻译后的结果", captured["prompt"])
+
+    def test_chat_uses_user_only_message_and_official_hy_mt3_parameters(self):
+        payload = {"choices": [{"message": {"content": "translated text"}}]}
+        response = io.BytesIO(json.dumps(payload).encode("utf-8"))
+        model = LocalChatModel()
+        with patch("worker.model.urllib.request.urlopen", return_value=response) as urlopen:
+            self.assertEqual(
+                model.chat("Translate this.", max_tokens=256),
+                "translated text",
+            )
+        request = urlopen.call_args.args[0]
+        sent = json.loads(request.data.decode("utf-8"))
+        self.assertEqual(
+            sent["messages"],
+            [{"role": "user", "content": "Translate this."}],
+        )
+        self.assertEqual(sent["temperature"], 0.7)
+        self.assertEqual(sent["top_p"], 0.6)
+        self.assertEqual(sent["top_k"], 20)
+        self.assertEqual(sent["repetition_penalty"], 1.05)
+        self.assertEqual(sent["max_tokens"], 256)
+
+    def test_legacy_think_answer_wrapper_is_removed_only_as_a_full_wrapper(self):
+        payload = {
+            "choices": [
+                {
+                    "message": {
+                        "content": "<think>internal</think><answer>译文</answer>"
+                    }
+                }
+            ]
+        }
+        response = io.BytesIO(json.dumps(payload).encode("utf-8"))
+        model = LocalChatModel()
+        with patch("worker.model.urllib.request.urlopen", return_value=response):
+            self.assertEqual(model.chat("Translate this."), "译文")
 
 
     def test_worker_writes_attempt_sidecar_not_server_record(self):
