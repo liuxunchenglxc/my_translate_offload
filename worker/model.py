@@ -139,16 +139,21 @@ class LocalChatModel:
         value = (language or "").strip()
         normalized = value.casefold().replace("_", "-")
         aliases = {
-            "simplified chinese": "简体中文",
-            "chinese (simplified)": "简体中文",
             "zh-cn": "简体中文",
             "zh-hans": "简体中文",
-            "traditional chinese": "繁体中文",
-            "chinese (traditional)": "繁体中文",
             "zh-tw": "繁体中文",
             "zh-hant": "繁体中文",
-            "chinese": "中文",
             "zh": "中文",
+        }
+        name = aliases.get(normalized, value or "简体中文")
+        # Follow Tencent's rule: Chinese full language names go with Chinese
+        # instructions; English full language names go with English instructions.
+        is_chinese = any("\u4e00" <= char <= "\u9fff" for char in name)
+        return name, is_chinese
+
+    @staticmethod
+    def _source_language_name(language: str, *, chinese_prompt: bool) -> str:
+        names = {
             "english": "英语",
             "japanese": "日语",
             "korean": "韩语",
@@ -176,10 +181,11 @@ class LocalChatModel:
             "norwegian": "挪威语",
             "finnish": "芬兰语",
         }
-        name = aliases.get(normalized, value or "简体中文")
-        is_chinese = any("\u4e00" <= char <= "\u9fff" for char in name)
-        return name, is_chinese
-
+        reverse_names = {value: key.title() for key, value in names.items()}
+        normalized = language.strip().casefold()
+        if chinese_prompt:
+            return names.get(normalized, language)
+        return reverse_names.get(language.strip(), language)
     @staticmethod
     def _glossary_pairs(
         glossary_text: str,
@@ -223,10 +229,14 @@ class LocalChatModel:
                 sections.append("Reference the following translations:\n" + glossary)
 
         if source_language:
+            source_name = self._source_language_name(
+                source_language,
+                chinese_prompt=chinese_prompt,
+            )
             if chinese_prompt:
-                sections.append(f"原文语言：{source_language}。")
+                sections.append(f"原文语言：{source_name}。")
             else:
-                sections.append(f"Source language: {source_language}.")
+                sections.append(f"Source language: {source_name}.")
 
         if chinese_prompt:
             sections.append(
