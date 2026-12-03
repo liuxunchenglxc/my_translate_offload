@@ -52,15 +52,27 @@ class DocumentTests(unittest.TestCase):
         model.chat = fake_chat
         model.translate(
             "A source sentence about sleep.",
-            "Simplified Chinese",
+            "简体中文",
             "English",
             [{"source": "sleep", "target": "睡眠"}],
         )
         self.assertIn("参考下面的翻译：", captured["prompt"])
         self.assertIn("sleep 翻译成 睡眠", captured["prompt"])
-        self.assertIn("原文语言：English。", captured["prompt"])
+        self.assertIn("原文语言：英语。", captured["prompt"])
         self.assertIn("将以下文本翻译为简体中文", captured["prompt"])
         self.assertIn("只需要输出翻译后的结果", captured["prompt"])
+
+    def test_english_target_uses_official_english_prompt_style(self):
+        model = LocalChatModel()
+        captured = {}
+        def fake_chat(prompt, **kwargs):
+            captured["prompt"] = prompt
+            return "translated text"
+        model.chat = fake_chat
+        model.translate("测试文本", "English", "简体中文", [])
+        self.assertIn("Translate the following text into English.", captured["prompt"])
+        self.assertIn("Source language: Simplified Chinese.", captured["prompt"])
+        self.assertIn("Only output the translated result", captured["prompt"])
 
     def test_chat_uses_user_only_message_and_official_hy_mt3_parameters(self):
         payload = {"choices": [{"message": {"content": "translated text"}}]}
