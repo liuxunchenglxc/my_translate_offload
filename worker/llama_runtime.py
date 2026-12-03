@@ -16,11 +16,12 @@ from pathlib import Path
 from worker.errors import StaleAttempt
 
 
-DEFAULT_MODEL_REPO = "tencent/Hy-MT2-7B-GGUF"
-DEFAULT_MODEL_FILE = "Hy-MT2-7B-Q4_K_M.gguf"
-DEFAULT_MODEL_SHA256 = "9f96256500f3fc1ab4d64336b58f52a949a95ad7516b0c229476eef782f9f77b"
+DEFAULT_MODEL_REPO = "tencent/Hy-MT3-7B-GGUF"
+DEFAULT_MODEL_FILE = "Hy-MT3-7B-Q4_K_M.gguf"
+# Tencent does not publish a SHA-256 digest for this official GGUF file.
+DEFAULT_MODEL_SHA256 = ""
 DEFAULT_LLAMA_REPO = "ggml-org/llama.cpp"
-DEFAULT_LLAMA_FALLBACK = "b12503"
+DEFAULT_LLAMA_FALLBACK = "b12937"
 
 
 class LlamaRuntime:
@@ -224,7 +225,7 @@ class LlamaRuntime:
         url = f"{self.endpoint}/{self.model_repo}/resolve/main/{self.model_file}?download=true"
         print(f"Downloading GGUF model: {self.model_repo}/{self.model_file}", flush=True)
         self._download(
-            url, self.model_path, label="Hunyuan 7B Q4_K_M model", progress_callback=self._download_heartbeat
+            url, self.model_path, label="Hy-MT3 7B Q4_K_M model", progress_callback=self._download_heartbeat
         )
         self._verify_model()
         return self.model_path
@@ -252,12 +253,13 @@ class LlamaRuntime:
         if self._port_open():
             raise RuntimeError(f"Local llama-server port {self.port} is already occupied")
         if self.heartbeat:
-            self.heartbeat("正在准备 llama.cpp 和 Hunyuan 7B 模型")
+            self.heartbeat("正在准备 llama.cpp 和 Hy-MT3 7B 模型")
         binary = self.install_llama()
         model = self.install_model()
         self.log_handle = (self.cache / "llama-server.log").open("a", encoding="utf-8")
         command = [
             str(binary), "-m", str(model),
+            "--jinja",
             "--host", "127.0.0.1", "--port", str(self.port),
             "-c", str(self.context), "-t", str(self.threads),
             "--parallel", "1",
@@ -285,7 +287,7 @@ class LlamaRuntime:
                     pass
                 raise RuntimeError(f"llama-server exited with code {self.process.returncode}. Log tail:\n{tail}")
             if self._healthy():
-                print("Hunyuan 7B llama-server is healthy on 127.0.0.1", flush=True)
+                print("Hy-MT3 7B llama-server is healthy on 127.0.0.1", flush=True)
                 if self.heartbeat:
                     self.heartbeat("模型服务已就绪")
                 return self
