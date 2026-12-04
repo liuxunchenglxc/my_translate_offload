@@ -45,7 +45,9 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: requirements.txt
+          cache-dependency-path: |
+            requirements.txt
+            requirements-pdf2md.txt
 
       - name: Install OCR system dependencies
         run: |
@@ -61,6 +63,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
+          python -m pip install -r requirements-pdf2md.txt
 
       - name: Run PDF2MD worker
         env:
