@@ -19,7 +19,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--storage-key", required=True)
     parser.add_argument("--attempt", required=True, type=int)
-    parser.add_argument("--phase", required=True, choices=("glossary", "translation"))
+    parser.add_argument("--phase", required=True, choices=("glossary", "translation", "conversion"))
     parser.add_argument("--message", default="GitHub Actions setup failed")
     args = parser.parse_args()
     base = os.getenv("PERSONALSTORE_URL", "https://bh.lxc.nya.je:25570/trans/").rstrip("/")
