@@ -4,12 +4,12 @@ This directory is the **GitHub repository root**. Copy its contents (including `
 
 ## Execution model
 
-1. The Deno server uploads the source document to PersonalStorage in small Base64 chunks and writes `<storage_key>.task.json`.
+1. The Deno server uploads the complete source document as one Base64-backed `<storage_key>.source.json` object and writes `<storage_key>.task.json`.
 2. The server uses a PAT to dispatch `glossary.yml` with `storage_key` and `attempt` inputs.
 3. The workflow checks out this repository. `worker/llama_runtime.py` downloads the current `ggml-org/llama.cpp` Ubuntu x64 release asset, downloads the GGUF model, starts `llama-server` on `127.0.0.1:18080`, and waits for `/health`.
 4. `worker/worker.py` reads the task record and document from PersonalStorage. The glossary workflow stores a JSON glossary and changes task status to `awaiting_confirmation`.
 5. After a human confirms the glossary in the browser, Deno writes the approved glossary, increments `attempt`, and dispatches `translate.yml`.
-6. The translation worker saves each translated block independently, writes progress/heartbeat into the attempt-specific state JSON, assembles the result, stores output chunks, then marks the task `completed`. The server merges that state into the task response only when its attempt number is current.
+6. The translation worker updates the same task JSON with ETag compare-and-swap, stores its resumable segment map in one `<storage_key>.translation.<attempt>.json` checkpoint, assembles the result, and saves one Base64-backed `<storage_key>.result.<attempt>.json` object.
 7. The independent `pdf2md.yml` workflow runs `worker/pdf2md_worker.py` and creates a Markdown result without starting llama.cpp or downloading a translation model.
 
 No external llama.cpp URL or inference service is used. The llama-server process is local to the Actions runner and listens only on loopback.
@@ -59,15 +59,15 @@ The tests do not download a multi-gigabyte model. A full integration run is perf
 
 ## Worker behavior and recovery
 
-- `attempt` is a monotonically increasing fencing token. Deno exclusively owns `<key>.task.json`; a worker writes `<key>.attempt.<n>.state.json`. Status reads merge only the state file whose attempt matches the task record, preventing a late old runner from overwriting a newer attempt even in a GET/POST race.
-- Each translated block is stored as its own file before the progress record is advanced. A retry skips already stored blocks.
+- `attempt` is a monotonically increasing fencing token. Deno and Workers update the same `<key>.task.json` using PersonalStorage ETag conditional writes. The store atomically rejects stale `If-Match` versions with HTTP 412, so a late old runner cannot overwrite a newer attempt.
+- The translation checkpoint is one JSON object per attempt, containing completed block indexes and translated text. A retry seeds its new checkpoint from the previous attempt; old per-segment checkpoints are still readable for migration.
 - The Actions job timeout is 350 minutes. Deno's watchdog and the browser recovery path re-dispatch tasks after six hours without a heartbeat.
 - Ordinary setup or worker-step failures write a failure state when the PersonalStorage secret is available. A hard job timeout may terminate the runner before its final failure step can write; in that case the task remains stale and the six-hour watchdog can re-dispatch it.
 - `concurrency` groups are keyed by the opaque storage key and do not cancel an already running task.
 
 ## PDF to Markdown (separate workflow)
 
-The `pdf2md.yml` workflow accepts a PDF task with `phase: conversion` and runs `worker/pdf2md_worker.py`. It saves `<original-stem>.md` using the existing attempt-scoped result format.
+The `pdf2md.yml` workflow accepts a PDF task with `phase: conversion` and runs `worker/pdf2md_worker.py`. It saves `<original-stem>.md` in one attempt-scoped result JSON object.
 
 The conversion deliberately preserves the established `my_pymupdf_end2end` invocation:
 
@@ -87,3 +87,16 @@ The generated Markdown can be submitted to the existing translation workflow. Th
 ## Important runtime notes
 
 GitHub-hosted standard runners are CPU runners. The model is loaded in 4-bit GGUF form; context and thread counts are deliberately conservative. Model and llama.cpp binaries are downloaded on a fresh runner unless the runner's own cache already contains them. The runner's job timeout is shorter than six hours so the server's retry threshold does not intentionally overlap a still-running job.
+
+
+## Single-object PersonalStorage layout
+
+New tasks use a small number of objects rather than 40 KiB storage fragments:
+
+- `<key>.task.json`: the single task state, including the current attempt, progress, heartbeat and result metadata.
+- `<key>.source.json`: source filename, MIME type, byte size and Base64 content.
+- `<key>.glossary.json`: the user-confirmed glossary.
+- `<key>.translation.<attempt>.json`: one checkpoint JSON containing completed indexes and translated segments.
+- `<key>.result.<attempt>.json`: result metadata and Base64 content.
+
+The Deno server's default upload limit remains 20 MiB. A single generated result is limited to 40 MiB so its Base64 representation stays within PersonalStorage's 128 MiB request limit. Existing tasks created with the previous chunked layout remain readable; new writes use the single-object layout.
