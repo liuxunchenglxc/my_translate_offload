@@ -17,7 +17,7 @@ class PersonalStore:
 
     def __init__(self, base_url: str | None = None, token: str | None = None):
         self.base_url = (base_url or os.getenv(
-            "PERSONALSTORE_URL", "https://bh.lxc.nya.je:25570/trans/"
+            "PERSONALSTORE_URL", ""
         )).rstrip("/")
         self.token = token if token is not None else os.getenv("PERSONALSTORE_TOKEN", "")
         if not self.token:

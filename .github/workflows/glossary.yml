@@ -26,7 +26,7 @@ jobs:
     timeout-minutes: 350
     env:
       PYTHONUNBUFFERED: "1"
-      PERSONALSTORE_URL: ${{ secrets.PERSONALSTORE_URL || vars.PERSONALSTORE_URL || 'https://hc.lxc.nya.je:24687/' }}
+      PERSONALSTORE_URL: ${{ secrets.PERSONALSTORE_URL || vars.PERSONALSTORE_URL || '' }}
       PERSONALSTORE_TOKEN: ${{ secrets.PERSONALSTORE_TOKEN }}
       HF_ENDPOINT: ${{ vars.HF_ENDPOINT || 'https://huggingface.co' }}
       MODEL_REPO: ${{ vars.MODEL_REPO || 'Edge-Quant/Hunyuan-7B-Instruct-Q4_K_M-GGUF' }}

@@ -18,7 +18,7 @@ No external llama.cpp URL or inference service is used. The llama-server process
 | Secret | Meaning |
 |---|---|
 | `PERSONALSTORE_TOKEN` | PersonalStorage API token used by the Python worker |
-| `PERSONALSTORE_URL` | Optional override; defaults to `https://hc.lxc.nya.je:24687/` |
+| `PERSONALSTORE_URL` | Optional override; |
 
 The Deno server needs its own PAT; it is **not** placed in this worker repository. Do not add the Deno PAT to Actions secrets.
 

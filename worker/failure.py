@@ -22,7 +22,7 @@ def main():
     parser.add_argument("--phase", required=True, choices=("glossary", "translation"))
     parser.add_argument("--message", default="GitHub Actions setup failed")
     args = parser.parse_args()
-    base = os.getenv("PERSONALSTORE_URL", "https://bh.lxc.nya.je:25570/trans/").rstrip("/")
+    base = os.getenv("PERSONALSTORE_URL", "").rstrip("/")
     token = os.getenv("PERSONALSTORE_TOKEN", "")
     if not token:
         print("PERSONALSTORE_TOKEN is absent; cannot persist workflow failure")
