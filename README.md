@@ -10,6 +10,7 @@ This directory is the **GitHub repository root**. Copy its contents (including `
 4. `worker/worker.py` reads the task record and document from PersonalStorage. The glossary workflow stores a JSON glossary and changes task status to `awaiting_confirmation`.
 5. After a human confirms the glossary in the browser, Deno writes the approved glossary, increments `attempt`, and dispatches `translate.yml`.
 6. The translation worker saves each translated block independently, writes progress/heartbeat into the attempt-specific state JSON, assembles the result, stores output chunks, then marks the task `completed`. The server merges that state into the task response only when its attempt number is current.
+7. The independent `pdf2md.yml` workflow runs `worker/pdf2md_worker.py` and creates a Markdown result without starting llama.cpp or downloading a translation model.
 
 No external llama.cpp URL or inference service is used. The llama-server process is local to the Actions runner and listens only on loopback.
 
@@ -27,14 +28,20 @@ The Deno server needs its own PAT; it is **not** placed in this worker repositor
 | Variable | Default | Meaning |
 |---|---|---|
 | `HF_ENDPOINT` | `https://huggingface.co` | Hugging Face endpoint or mirror |
-| `MODEL_REPO` | `Edge-Quant/Hunyuan-7B-Instruct-Q4_K_M-GGUF` | GGUF repository |
-| `MODEL_FILE` | `hunyuan-7b-instruct-q4_k_m.gguf` | Q4_K_M model file |
+| `MODEL_REPO` | `tencent/Hy-MT3-7B-GGUF` | Official Tencent Hy-MT3 7B GGUF repository |
+| `MODEL_FILE` | `Hy-MT3-7B-Q4_K_M.gguf` | Official Q4_K_M model file (about 5.15 GB) |
 | `MODEL_CONTEXT` | `8192` | llama.cpp context length |
 | `MODEL_THREADS` | `4` | CPU inference threads |
-| `MODEL_SHA256` | pinned default-model SHA-256 | Optional checksum when overriding the GGUF file |
+| `MODEL_SHA256` | empty | Optional SHA-256 pin; set only after independently verifying the exact GGUF file |
 | `LLAMA_VERSION` | latest release | Pin an exact llama.cpp release tag if needed |
 
-The defaults use the Hunyuan 7B Instruct Q4_K_M GGUF (4.62 GB). Its default file SHA-256 is pinned and verified after download and when restoring the Actions cache. The model can be overridden by setting both `MODEL_REPO` and `MODEL_FILE`; this changes model acquisition, not the execution topology. The workflows cache the GGUF and llama.cpp binary separately. A successful glossary run can therefore cache the model independently of the llama.cpp release version; the translation run reuses each cache when its key matches. Cache eviction is controlled by GitHub; a cache miss simply downloads them again.
+The defaults use Tencent's official `tencent/Hy-MT3-7B-GGUF` Q4_K_M file (`Hy-MT3-7B-Q4_K_M.gguf`, about 5.15 GB). The official model card does not publish a SHA-256 digest, so `MODEL_SHA256` is empty by default; set it only after independently verifying the exact file. The downloader still checks the completed transfer size when the server provides Content-Length/Content-Range. The model can be overridden by setting `MODEL_REPO` and `MODEL_FILE`; this changes model acquisition, not the execution topology. The workflows cache the GGUF and llama.cpp binary separately. The model cache key includes the repository, filename and optional digest/version marker, so switching from the former Hunyuan Instruct model produces a cache miss. Cache eviction is controlled by GitHub; a cache miss simply downloads the files again.
+
+## Hy-MT3 inference behavior
+
+The worker uses Tencent Hy-MT3-7B's translation-task prompt format. It sends a single `user` message and does not add a `system` message, because the official model card states that Hy-MT3 has no default system prompt. For 1.8B/7B, the request uses the documented sampler settings: `temperature=0.7`, `top_p=0.6`, `top_k=20`, `repetition_penalty=1.05`, with at most 4096 generated tokens. Glossary entries are injected as translation pairs using Tencent's terminology-intervention prompt pattern. Source/target language names are passed as full language names, following the official prompt examples.
+
+The local `llama-server` is started with `--jinja` so that the GGUF chat template is applied. The workflow resolves the latest llama.cpp release; the fallback tag is `b12937`. The default context length is 8192 tokens, matching Hy-MT3's documented context length.
 
 ## Automated and local tests
 
@@ -58,12 +65,24 @@ The tests do not download a multi-gigabyte model. A full integration run is perf
 - Ordinary setup or worker-step failures write a failure state when the PersonalStorage secret is available. A hard job timeout may terminate the runner before its final failure step can write; in that case the task remains stale and the six-hour watchdog can re-dispatch it.
 - `concurrency` groups are keyed by the opaque storage key and do not cancel an already running task.
 
-## Supported documents
+## PDF to Markdown (separate workflow)
+
+The `pdf2md.yml` workflow accepts a PDF task with `phase: conversion` and runs `worker/pdf2md_worker.py`. It saves `<original-stem>.md` using the existing attempt-scoped result format.
+
+The conversion deliberately preserves the established `my_pymupdf_end2end` invocation:
+
+    pymupdf4llm.to_markdown(pdf_path, footer=False, header=False, embed_images=False)
+
+No custom OCR callback or OCR override is passed. PyMuPDF4LLM retains its default automatic OCR behavior. The workflow installs Tesseract with Simplified Chinese, Traditional Chinese and English language data, plus the Python OCR/runtime packages used by the reference PDF2MD project.
+
+The generated Markdown can be submitted to the existing translation workflow. The direct PDF translation path in `worker/document.py` is unchanged and remains text extraction only.
+
+## Supported translation documents
 
 - `.txt`: translated text output.
 - `.md` / `.markdown`: translated Markdown; fenced code blocks, inline code, URLs, and link destinations are protected where possible.
 - `.docx`: translated DOCX output. Paragraphs, tables and paragraph styles are retained; complex mixed formatting within a paragraph is simplified to the first run's style.
-- `.pdf`: text extraction only (no OCR); output is Markdown text with page separators.
+- `.pdf`: direct translation uses text extraction only; use the separate PDF2MD workflow for the established automatic OCR and Markdown conversion path.
 
 ## Important runtime notes
 
