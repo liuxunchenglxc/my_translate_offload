@@ -50,19 +50,21 @@ class Pdf2MdConversionTests(unittest.TestCase):
 
 
 class Pdf2MdWorkerTests(unittest.TestCase):
-    def test_worker_stores_markdown_as_attempt_scoped_result(self):
+
+    def test_worker_stores_source_result_and_state_as_single_objects(self):
         class FakeStore:
             def __init__(self):
                 source = b"%PDF-source"
                 self.files = {
                     "job.task.json": {"attempt": 3, "phase": "conversion", "taskType": "pdf2md"},
-                    "job.source.meta.json": {
+                    "job.source.json": {
                         "filename": "paper.pdf",
+                        "contentType": "application/pdf",
                         "size": len(source),
-                        "chunkCount": 1,
+                        "data": base64.b64encode(source).decode("ascii"),
                     },
-                    "job.source.000000.b64": base64.b64encode(source).decode("ascii"),
                 }
+                self.versions = {name: 1 for name in self.files}
 
             def load_json(self, name, missing_ok=False):
                 value = self.files.get(name)
@@ -70,17 +72,20 @@ class Pdf2MdWorkerTests(unittest.TestCase):
                     raise FileNotFoundError(name)
                 return value
 
-            def load_text(self, name, missing_ok=False):
-                value = self.files.get(name)
-                if value is None and not missing_ok:
-                    raise FileNotFoundError(name)
-                return value
+            def load_json_with_etag(self, name):
+                value = self.load_json(name)
+                return value, str(self.versions[name])
+
+            def save_json_if_match(self, name, value, etag):
+                if str(self.versions[name]) != etag:
+                    return False
+                self.files[name] = value
+                self.versions[name] += 1
+                return True
 
             def save_json(self, name, value):
                 self.files[name] = value
-
-            def save_text(self, name, value):
-                self.files[name] = value
+                self.versions[name] = self.versions.get(name, 0) + 1
 
             def close(self):
                 pass
@@ -95,17 +100,16 @@ class Pdf2MdWorkerTests(unittest.TestCase):
                 worker.run()
 
         convert.assert_called_once_with(b"%PDF-source", "paper.pdf")
-        self.assertEqual(store.files["job.task.json"]["phase"], "conversion")
-        state = store.files["job.attempt.3.state.json"]
-        self.assertEqual(state["status"], "completed")
-        self.assertEqual(state["phase"], "completed")
-        self.assertEqual(state["resultFilename"], "paper.md")
-        self.assertEqual(state["resultStorageKey"], "job.result.3")
-        self.assertEqual(
-            base64.b64decode(store.files["job.result.3.000000.b64"]),
-            b"# Result",
-        )
-        self.assertEqual(store.files["job.result.3.meta.json"]["chunkCount"], 1)
+        task = store.files["job.task.json"]
+        self.assertEqual(task["status"], "completed")
+        self.assertEqual(task["phase"], "completed")
+        self.assertEqual(task["resultFilename"], "paper.md")
+        self.assertEqual(task["resultStorageKey"], "job.result.3.json")
+        self.assertEqual(task["stateMode"], "inline")
+        result = store.files["job.result.3.json"]
+        self.assertEqual(base64.b64decode(result["data"]), b"# Result")
+        self.assertEqual(result["size"], len(b"# Result"))
+        self.assertFalse(any(".state.json" in name for name in store.files))
         worker.store.close()
 
     def test_old_attempt_cannot_update_task_state(self):
@@ -114,6 +118,7 @@ class Pdf2MdWorkerTests(unittest.TestCase):
                 self.files = {
                     "job.task.json": {"attempt": 4, "phase": "conversion"}
                 }
+                self.version = 1
 
             def load_json(self, name, missing_ok=False):
                 value = self.files.get(name)
@@ -121,8 +126,15 @@ class Pdf2MdWorkerTests(unittest.TestCase):
                     raise FileNotFoundError(name)
                 return value
 
-            def save_json(self, name, value):
+            def load_json_with_etag(self, name):
+                return self.load_json(name), str(self.version)
+
+            def save_json_if_match(self, name, value, etag):
+                if etag != str(self.version):
+                    return False
                 self.files[name] = value
+                self.version += 1
+                return True
 
             def close(self):
                 pass
@@ -134,6 +146,7 @@ class Pdf2MdWorkerTests(unittest.TestCase):
             with self.assertRaises(StaleAttempt):
                 worker.update(status="running")
             worker.store.close()
+
 
 
 if __name__ == "__main__":

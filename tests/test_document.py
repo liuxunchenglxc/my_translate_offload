@@ -1,3 +1,4 @@
+import base64
 import io
 import json
 import unittest
@@ -111,23 +112,47 @@ class DocumentTests(unittest.TestCase):
             self.assertEqual(model.chat("Translate this."), "译文")
 
 
-    def test_worker_writes_attempt_sidecar_not_server_record(self):
+
+    def test_worker_updates_one_versioned_task_and_stores_single_objects(self):
         class FakeStore:
             def __init__(self):
+                source = b"source document"
                 self.files = {
                     "task-key.task.json": {
                         "attempt": 2,
                         "phase": "translation",
                         "status": "queued",
-                    }
+                    },
+                    "task-key.source.json": {
+                        "filename": "source.txt",
+                        "contentType": "text/plain",
+                        "size": len(source),
+                        "data": base64.b64encode(source).decode("ascii"),
+                    },
                 }
+                self.versions = {name: 1 for name in self.files}
+
             def load_json(self, name, missing_ok=False):
                 value = self.files.get(name)
                 if value is None and not missing_ok:
                     raise FileNotFoundError(name)
                 return value
+
+            def load_json_with_etag(self, name):
+                value = self.load_json(name)
+                return value, str(self.versions[name])
+
+            def save_json_if_match(self, name, value, etag):
+                if str(self.versions[name]) != etag:
+                    return False
+                self.files[name] = value
+                self.versions[name] += 1
+                return True
+
             def save_json(self, name, value):
                 self.files[name] = value
+                self.versions[name] = self.versions.get(name, 0) + 1
+
             def close(self):
                 pass
 
@@ -135,11 +160,20 @@ class DocumentTests(unittest.TestCase):
         with patch("worker.worker.PersonalStore", return_value=store):
             worker = TaskWorker("task-key", 2, "translation")
             worker.update(status="running", message="test heartbeat")
-            self.assertEqual(store.files["task-key.task.json"]["status"], "queued")
-            self.assertEqual(
-                store.files["task-key.attempt.2.state.json"]["status"],
-                "running",
-            )
+            self.assertEqual(store.files["task-key.task.json"]["status"], "running")
+            self.assertEqual(store.files["task-key.task.json"]["stateMode"], "inline")
+            self.assertFalse(any(".state.json" in name for name in store.files))
+
+            source, meta = worker.load_source()
+            self.assertEqual(source, b"source document")
+            self.assertEqual(meta["filename"], "source.txt")
+
+            result_name = worker.save_result(b"translated result", "result.txt", "text/plain")
+            self.assertEqual(result_name, "task-key.result.2.json")
+            result = store.files[result_name]
+            self.assertEqual(base64.b64decode(result["data"]), b"translated result")
+            self.assertEqual(result["size"], len(b"translated result"))
+
             store.files["task-key.task.json"]["attempt"] = 3
             with self.assertRaises(StaleAttempt):
                 worker.update(status="running")
