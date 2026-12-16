@@ -60,7 +60,7 @@ The tests do not download a multi-gigabyte model. A full integration run is perf
 ## Worker behavior and recovery
 
 - `attempt` is a monotonically increasing fencing token. Deno and Workers update the same `<key>.task.json` using PersonalStorage ETag conditional writes. The store atomically rejects stale `If-Match` versions with HTTP 412, so a late old runner cannot overwrite a newer attempt.
-- The translation checkpoint is one JSON object per attempt, containing completed block indexes and translated text. A retry seeds its new checkpoint from the previous attempt; old per-segment checkpoints are still readable for migration.
+- The translation checkpoint is one JSON object per attempt, containing completed block indexes and translated text. It is rewritten every five newly translated blocks and at the end. A retry seeds its new checkpoint from the previous attempt; old per-segment checkpoints are still readable for migration.
 - The Actions job timeout is 350 minutes. Deno's watchdog and the browser recovery path re-dispatch tasks after six hours without a heartbeat.
 - Ordinary setup or worker-step failures write a failure state when the PersonalStorage secret is available. A hard job timeout may terminate the runner before its final failure step can write; in that case the task remains stale and the six-hour watchdog can re-dispatch it.
 - `concurrency` groups are keyed by the opaque storage key and do not cancel an already running task.
@@ -90,19 +90,6 @@ GitHub-hosted standard runners are CPU runners. The model is loaded in 4-bit GGU
 
 
 ## Single-object PersonalStorage layout
-
-New tasks use a small number of objects rather than 40 KiB storage fragments:
-
-- `<key>.task.json`: the single task state, including the current attempt, progress, heartbeat and result metadata.
-- `<key>.source.json`: source filename, MIME type, byte size and Base64 content.
-- `<key>.glossary.json`: the user-confirmed glossary.
-- `<key>.translation.<attempt>.json`: one checkpoint JSON containing completed indexes and translated segments.
-- `<key>.result.<attempt>.json`: result metadata and Base64 content.
-
-The Deno server's default upload limit remains 20 MiB. A single generated result is limited to 40 MiB so its Base64 representation stays within PersonalStorage's 128 MiB request limit. Existing tasks created with the previous chunked layout remain readable; new writes use the single-object layout.
-
-
-## Single-object PersonalStorage format
 
 New jobs use a compact object layout:
 
