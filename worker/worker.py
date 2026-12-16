@@ -362,7 +362,7 @@ class TaskWorker:
             # Rewriting a single JSON checkpoint after every block would repeatedly
             # upload the entire growing document. Persist every five new blocks and
             # always flush the final partial batch.
-            if unsaved_segments >= checkpoint_interval or index == total - 1:
+            if unsaved_segments >= checkpoint_interval:
                 checkpoint = {
                     "attempt": self.attempt,
                     "phase": "translation",
@@ -382,6 +382,17 @@ class TaskWorker:
                     "percent": int(len(completed) * 100 / max(1, total)),
                 },
             )
+
+        if unsaved_segments:
+            checkpoint = {
+                "attempt": self.attempt,
+                "phase": "translation",
+                "total": total,
+                "completed": sorted(completed),
+                "segments": segments,
+                "updatedAt": now_iso(),
+            }
+            self.store.save_json(checkpoint_name, checkpoint)
 
         translated = []
         for index in range(total):
