@@ -24,7 +24,7 @@ class PersonalStore:
             raise PersonalStoreError("PERSONALSTORE_TOKEN is required")
         self.session = requests.Session()
         self.session.headers.update({"User-Agent": "OffloadTranslate-Worker/1.0"})
-        self.timeout = (15, 90)
+        self.timeout = (30, 300)
 
     def _url(self, filename: str) -> str:
         if not filename or "/" in filename or "\\" in filename:
