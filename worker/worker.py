@@ -16,9 +16,6 @@ from worker.llama_runtime import LlamaRuntime
 from worker.model import LocalChatModel
 from worker.storage import PersonalStore
 
-CHUNK_BYTES = 40 * 1024
-
-
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
@@ -344,6 +341,8 @@ class TaskWorker:
             },
         )
 
+        checkpoint_interval = 5
+        unsaved_segments = 0
         for index, block in enumerate(blocks):
             if str(index) in segments:
                 continue
@@ -358,15 +357,23 @@ class TaskWorker:
 
             segments[str(index)] = result
             completed.add(index)
-            checkpoint = {
-                "attempt": self.attempt,
-                "phase": "translation",
-                "total": total,
-                "completed": sorted(completed),
-                "segments": segments,
-                "updatedAt": now_iso(),
-            }
-            self.store.save_json(checkpoint_name, checkpoint)
+            unsaved_segments += 1
+
+            # Rewriting a single JSON checkpoint after every block would repeatedly
+            # upload the entire growing document. Persist every five new blocks and
+            # always flush the final partial batch.
+            if unsaved_segments >= checkpoint_interval or index == total - 1:
+                checkpoint = {
+                    "attempt": self.attempt,
+                    "phase": "translation",
+                    "total": total,
+                    "completed": sorted(completed),
+                    "segments": segments,
+                    "updatedAt": now_iso(),
+                }
+                self.store.save_json(checkpoint_name, checkpoint)
+                unsaved_segments = 0
+
             self.update(
                 message=f"翻译进度 {len(completed)}/{total}",
                 progress={
