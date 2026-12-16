@@ -100,3 +100,18 @@ New tasks use a small number of objects rather than 40 KiB storage fragments:
 - `<key>.result.<attempt>.json`: result metadata and Base64 content.
 
 The Deno server's default upload limit remains 20 MiB. A single generated result is limited to 40 MiB so its Base64 representation stays within PersonalStorage's 128 MiB request limit. Existing tasks created with the previous chunked layout remain readable; new writes use the single-object layout.
+
+
+## Single-object PersonalStorage format
+
+New jobs use a compact object layout:
+
+- `<key>.task.json`: the one authoritative task state, including status, phase, progress, heartbeat, error and attempt.
+- `<key>.source.json`: source filename, MIME type, byte size and Base64 content.
+- `<key>.glossary.<attempt>.json`: generated glossary for the glossary attempt; Deno later stores the approved glossary at `<key>.glossary.json`.
+- `<key>.translation.<attempt>.json`: one checkpoint containing completed indexes and translated text.
+- `<key>.result.<attempt>.json`: result filename, MIME type, byte size and Base64 content.
+
+The default source upload limit in the Deno server is 20 MiB. Results are limited to 40 MiB before Base64 encoding. PersonalStorage accepts request bodies up to 128 MiB.
+
+The PersonalStorage deployment must support SHA-256 ETags on GET and atomic `If-Match` conditional POST writes. Deploy the PersonalStorage update before deploying the matching Deno server and worker changes. Existing chunked tasks and attempt sidecars remain readable for migration; new tasks use the single-object format.
