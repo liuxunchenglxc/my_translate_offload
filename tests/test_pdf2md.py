@@ -118,6 +118,7 @@ class Pdf2MdWorkerTests(unittest.TestCase):
                 self.files = {
                     "job.task.json": {"attempt": 4, "phase": "conversion"}
                 }
+                self.version = 1
 
             def load_json(self, name, missing_ok=False):
                 value = self.files.get(name)
@@ -125,8 +126,15 @@ class Pdf2MdWorkerTests(unittest.TestCase):
                     raise FileNotFoundError(name)
                 return value
 
-            def save_json(self, name, value):
+            def load_json_with_etag(self, name):
+                return self.load_json(name), str(self.version)
+
+            def save_json_if_match(self, name, value, etag):
+                if etag != str(self.version):
+                    return False
                 self.files[name] = value
+                self.version += 1
+                return True
 
             def close(self):
                 pass
@@ -138,6 +146,7 @@ class Pdf2MdWorkerTests(unittest.TestCase):
             with self.assertRaises(StaleAttempt):
                 worker.update(status="running")
             worker.store.close()
+
 
 
 if __name__ == "__main__":
