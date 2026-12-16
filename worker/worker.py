@@ -51,7 +51,6 @@ class TaskWorker:
         self.phase = phase
         self.store = PersonalStore()
         self.task_name = f"{self.key}.task.json"
-        self.state_name = f"{self.key}.attempt.{self.attempt}.state.json"
         self.task = self.store.load_json(self.task_name)
         if not self.task:
             raise RuntimeError("Task JSON does not exist in PersonalStorage")
@@ -65,40 +64,51 @@ class TaskWorker:
         self.run_url = f"{self.github_server}/{self.github_repo}/actions/runs/{self.github_run_id}" if self.github_repo and self.github_run_id else ""
 
     def update(self, message: str | None = None, **fields):
-        # The server-owned task JSON is never overwritten by an Actions worker.
-        # Each attempt writes a separate state file; the server merges only the
-        # state file matching the current attempt number. This closes the classic
-        # GET-then-POST fencing race when a six-hour retry happens concurrently.
-        current = self.store.load_json(self.task_name)
-        if not current:
-            raise RuntimeError("Task JSON disappeared from PersonalStorage")
-        if int(current.get("attempt", -1)) != self.attempt or current.get("phase") != self.phase:
-            raise StaleAttempt("This Actions run is stale; a newer attempt owns the task")
-        state = self.store.load_json(self.state_name, missing_ok=True) or {
-            "attempt": self.attempt,
-            "phase": self.phase,
-            "status": "queued",
-        }
-        if int(state.get("attempt", -1)) != self.attempt:
-            raise StaleAttempt("Attempt state belongs to a different worker generation")
-        state.update(fields)
-        state["attempt"] = self.attempt
-        if "phase" not in state:
-            state["phase"] = self.phase
-        state["updatedAt"] = now_iso()
-        state["heartbeatAt"] = state["updatedAt"]
-        state["worker"] = "github-actions"
-        if self.run_url:
-            state["githubRunUrl"] = self.run_url
-        if message is not None:
-            state["message"] = message[:500]
-        self.store.save_json(self.state_name, state)
-        self.task = {**self.task, **state}
+        # The task record is shared with Deno. ETag compare-and-swap prevents
+        # an old runner from overwriting a newer attempt between GET and POST.
+        for _ in range(10):
+            current, etag = self.store.load_json_with_etag(self.task_name)
+            if not current:
+                raise RuntimeError("Task JSON disappeared from PersonalStorage")
+            if int(current.get("attempt", -1)) != self.attempt or current.get("phase") != self.phase:
+                raise StaleAttempt("This Actions run is stale; a newer attempt owns the task")
 
+            updated = dict(current)
+            updated.update(fields)
+            updated["attempt"] = self.attempt
+            updated["updatedAt"] = now_iso()
+            updated["heartbeatAt"] = updated["updatedAt"]
+            updated["worker"] = "github-actions"
+            updated["stateMode"] = "inline"
+            if self.run_url:
+                updated["githubRunUrl"] = self.run_url
+            if message is not None:
+                updated["message"] = message[:500]
+
+            if self.store.save_json_if_match(self.task_name, updated, etag):
+                self.task = updated
+                return
+
+        raise RuntimeError("Task state changed too frequently; conditional update exhausted")
+ 
     def heartbeat(self, message: str):
         self.update(message=message)
 
     def load_source(self) -> tuple[bytes, dict]:
+        # New tasks store the complete source in one JSON object. Keep the
+        # legacy chunk reader so already queued tasks remain runnable.
+        source = self.store.load_json(f"{self.key}.source.json", missing_ok=True)
+        if source is not None:
+            meta = {
+                "filename": str(source.get("filename", "document.txt")),
+                "contentType": str(source.get("contentType", "application/octet-stream")),
+                "size": int(source.get("size", -1)),
+            }
+            data = decode_b64(str(source.get("data", "")))
+            if len(data) != meta["size"]:
+                raise RuntimeError(f"Source document size mismatch: {len(data)} != {meta['size']}")
+            return data, meta
+
         meta = self.store.load_json(f"{self.key}.source.meta.json")
         if not meta:
             raise RuntimeError("Source document metadata is missing")
@@ -114,24 +124,24 @@ class TaskWorker:
         return data, meta
 
     def save_result(self, data: bytes, filename: str, mime: str) -> str:
-        # Each attempt writes into its own namespace. An older runner can never replace
-        # the result chunks selected by a newer attempt.
-        result_key = f"{self.key}.result.{self.attempt}"
-        count = (len(data) + CHUNK_BYTES - 1) // CHUNK_BYTES
-        for index in range(count):
-            part = data[index * CHUNK_BYTES:(index + 1) * CHUNK_BYTES]
-            self.store.save_text(f"{result_key}.{index:06d}.b64", encode_b64(part))
-        meta = {
-            "filename": filename,
-            "mime": mime,
-            "size": len(data),
-            "chunkCount": count,
-            "createdAt": now_iso(),
-        }
-        self.store.save_json(f"{result_key}.meta.json", meta)
+        # One attempt-scoped object replaces the former per-40-KiB result files.
+        if len(data) > 40 * 1024 * 1024:
+            raise RuntimeError("Translation result exceeds the 40 MiB single-object limit")
+        result_key = f"{self.key}.result.{self.attempt}.json"
+        self.store.save_json(
+            result_key,
+            {
+                "filename": filename,
+                "mime": mime,
+                "size": len(data),
+                "data": encode_b64(data),
+                "createdAt": now_iso(),
+            },
+        )
         return result_key
 
     @staticmethod
+    def _parse_json_array    @staticmethod
     def _parse_json_array(raw: str) -> list:
         candidates = [raw.strip()]
         left, right = raw.find("{"), raw.rfind("}")
@@ -259,50 +269,123 @@ class TaskWorker:
         validate_extractable_content(parsed)
         glossary = self.store.load_json(f"{self.key}.glossary.json") or []
         blocks = parsed["blocks"]
-        progress_name = f"{self.key}.progress.json"
-        progress = self.store.load_json(
-            progress_name,
-            missing_ok=True,
-        ) or {"completed": []}
-        completed = set(int(x) for x in progress.get("completed", []))
         total = len(blocks)
         target = self.task.get("targetLanguage", "Simplified Chinese")
         source = self.task.get("sourceLanguage") or "auto-detected source language"
-        self.update(message="正在逐段翻译并保存断点", progress={"completed": len(completed), "total": total, "percent": int(len(completed) * 100 / max(1, total))})
 
-        translated: list[str] = [""] * total
+        checkpoint_name = f"{self.key}.translation.{self.attempt}.json"
+        checkpoint = self.store.load_json(checkpoint_name, missing_ok=True)
+        segments: dict[str, str] = {}
+        if isinstance(checkpoint, dict) and int(checkpoint.get("total", -1)) == total:
+            raw_segments = checkpoint.get("segments", {})
+            if isinstance(raw_segments, dict):
+                segments = {
+                    str(index): str(value)
+                    for index, value in raw_segments.items()
+                    if str(index).isdigit() and 0 <= int(index) < total and isinstance(value, str)
+                }
+
+        # A retry gets its own checkpoint file, but can safely seed it from the
+        # previous attempt because the source and confirmed glossary are unchanged.
+        if not segments:
+            for previous_attempt in range(self.attempt - 1, 0, -1):
+                previous = self.store.load_json(
+                    f"{self.key}.translation.{previous_attempt}.json",
+                    missing_ok=True,
+                )
+                if not isinstance(previous, dict) or int(previous.get("total", -1)) != total:
+                    continue
+                raw_segments = previous.get("segments", {})
+                if isinstance(raw_segments, dict):
+                    segments = {
+                        str(index): str(value)
+                        for index, value in raw_segments.items()
+                        if str(index).isdigit() and 0 <= int(index) < total and isinstance(value, str)
+                    }
+                if segments:
+                    break
+
+        # Migrate checkpoints created by the older per-segment storage layout.
+        if not segments:
+            legacy_progress = self.store.load_json(
+                f"{self.key}.progress.json",
+                missing_ok=True,
+            ) or {}
+            for raw_index in legacy_progress.get("completed", []):
+                try:
+                    index = int(raw_index)
+                except (TypeError, ValueError):
+                    continue
+                if not 0 <= index < total:
+                    continue
+                value = self.store.load_text(
+                    f"{self.key}.segment.{index:06d}.txt",
+                    missing_ok=True,
+                )
+                if value is not None:
+                    segments[str(index)] = value
+
+        completed = {int(index) for index in segments}
+        checkpoint = {
+            "attempt": self.attempt,
+            "phase": "translation",
+            "total": total,
+            "completed": sorted(completed),
+            "segments": segments,
+            "updatedAt": now_iso(),
+        }
+        self.store.save_json(checkpoint_name, checkpoint)
+        self.update(
+            message="正在逐段翻译并保存单文件断点",
+            progress={
+                "completed": len(completed),
+                "total": total,
+                "percent": int(len(completed) * 100 / max(1, total)),
+            },
+        )
+
         for index, block in enumerate(blocks):
-            segment_name = f"{self.key}.segment.{index:06d}.txt"
-            stored = self.store.load_text(segment_name, missing_ok=True)
-            if stored is not None:
-                translated[index] = stored
-                completed.add(index)
+            if str(index) in segments:
                 continue
-            # Check the fencing token before inference and again before checkpoint write.
-            # A retrigger increments attempt; obsolete runners stop at the next boundary.
-            self.update(message=f"正在翻译并检查任务所有权：{index + 1}/{total}")
+
+            # Fence the runner before inference. The checkpoint is attempt-scoped,
+            # so a late old runner cannot overwrite a newer attempt's progress.
+            self.update(message=f"正在翻译：{index + 1}/{total}")
             if block.get("translate") and block.get("text", "").strip():
                 result = translate_block(llm, block["text"], target, source, glossary)
             else:
                 result = block.get("text", "")
-            self.update(message=f"正在保存翻译断点：{index + 1}/{total}")
-            self.store.save_text(segment_name, result)
+
+            segments[str(index)] = result
             completed.add(index)
-            self.store.save_json(progress_name, {"completed": sorted(completed), "total": total, "attempt": self.attempt, "updatedAt": now_iso()})
-            translated[index] = result
+            checkpoint = {
+                "attempt": self.attempt,
+                "phase": "translation",
+                "total": total,
+                "completed": sorted(completed),
+                "segments": segments,
+                "updatedAt": now_iso(),
+            }
+            self.store.save_json(checkpoint_name, checkpoint)
             self.update(
                 message=f"翻译进度 {len(completed)}/{total}",
-                progress={"completed": len(completed), "total": total, "percent": int(len(completed) * 100 / max(1, total))},
+                progress={
+                    "completed": len(completed),
+                    "total": total,
+                    "percent": int(len(completed) * 100 / max(1, total)),
+                },
             )
 
-        # Re-read every segment before assembling: a successful write is the checkpoint.
         translated = []
         for index in range(total):
-            value = self.store.load_text(f"{self.key}.segment.{index:06d}.txt")
+            value = segments.get(str(index))
             if value is None:
                 raise RuntimeError(f"Translation checkpoint {index} is missing")
             translated.append(value)
-        output, output_name, mime = render_document(source_bytes, source_meta["filename"], parsed, translated)
+
+        output, output_name, mime = render_document(
+            source_bytes, source_meta["filename"], parsed, translated
+        )
         result_storage_key = self.save_result(output, output_name, mime)
         self.update(
             status="completed",
@@ -316,7 +399,7 @@ class TaskWorker:
             error=None,
         )
 
-    def run(self):
+    def run(self):    def run(self):
         self.update(status="running", message="Actions Worker 已启动")
         runtime = LlamaRuntime(heartbeat=self.heartbeat)
         try:
