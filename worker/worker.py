@@ -141,7 +141,7 @@ class TaskWorker:
         return result_key
 
     @staticmethod
-    def _parse_json_array    @staticmethod
+    @staticmethod
     def _parse_json_array(raw: str) -> list:
         candidates = [raw.strip()]
         left, right = raw.find("{"), raw.rfind("}")
@@ -399,7 +399,7 @@ class TaskWorker:
             error=None,
         )
 
-    def run(self):    def run(self):
+    def run(self):
         self.update(status="running", message="Actions Worker 已启动")
         runtime = LlamaRuntime(heartbeat=self.heartbeat)
         try:

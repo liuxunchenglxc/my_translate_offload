@@ -143,7 +143,7 @@ class Pdf2MdWorker:
         )
         return result_key
 
-    def run(self) -> None:    def run(self) -> None:
+    def run(self) -> None:
         self.update(
             status="running",
             message="正在读取 PDF",
